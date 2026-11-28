@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.3.0 · 2026-11-28
+
+Reads the live Huygena contracts on Robinhood Chain. Specs stay draft v0; files written by 0.1.0 and 0.2.0 still verify.
+
+- New: `cert --onchain` (library: `verifyCertificate(cert, { onchain: true })`). The `onchain-record` check reads the certificate from HuygenaCertificates and compares run id, paper, manifest hash, bundle root, attestation hash, nodes and every verdict. Any field that differs is named.
+- New: `huygena-verify onchain <run-id>` reads a certificate from the registry.
+- New: `huygena-verify bounty [<id>] [--paper doi:…]` reads one bounty or lists bounties from HuygenaEscrow: status, USDG escrowed, deadline, fee fixed at creation, settling certificate.
+- New library exports in both entry points: `readCertificate`, `readBounty`, `listBounties`, `certificateCount`, `paperKey`, `runKey`, `ROBINHOOD_CHAIN`. Plain JSON-RPC `eth_call`, any endpoint (`--rpc`, `HUYGENA_RPC_URL`), no key and no wallet.
+- Changed: without `onchain`, `onchain-record` is now `skipped` instead of `planned`.
+- New dependency: `@noble/hashes` (keccak256 for paper and run keys).
+
 ## v0.2.0 · 2026-11-26
 
 Specs stay draft v0; files written by 0.1.0 still verify.
