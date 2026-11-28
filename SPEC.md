@@ -275,7 +275,9 @@ With only a root hash as the expectation, it can say whether the folder matches,
 | `attestation-file` | bundle | The file at `attestation.path` is in the bundle and hashes to `attestation.hash`. |
 | `step-outputs` | bundle | Every step output is in the bundle. |
 | `attestation-signature` | | **planned.** Checking the report against NVIDIA remote attestation and Intel TDX quote verification. |
-| `onchain-record` | | **planned.** Reading run id, hashes and verdicts from the Huygena contract, which is not deployed. |
+| `onchain-record` | onchain | Reads `getCertificate(runKey(run))` from HuygenaCertificates and compares paper key, manifest hash, bundle root, run attestation hash, nodes (when they are addresses) and every verdict code, in claim order. Skipped unless requested. |
+
+On-chain keys (draft): the run id is `run` when it is a 0x-prefixed 32-byte hex value, else `keccak256(utf8(run))`. The paper key is `keccak256(utf8(lowercase(paper)))`, e.g. `keccak256("doi:10.1038/s41586-021-03819-2")`. Verdict codes: `1` Replicated, `2` Partially replicated, `3` Failed, `4` Could not run; a mismatch cannot be published.
 
 Planned checks are never reported as passed.
 

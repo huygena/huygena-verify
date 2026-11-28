@@ -48,5 +48,24 @@ export {
   type CheckStatus,
   type VerifyCertificateOptions,
 } from "./certificate";
+export {
+  ROBINHOOD_CHAIN,
+  readCertificate,
+  readBounty,
+  listBounties,
+  certificateCount,
+  decodeCertificate,
+  decodeBounty,
+  paperKey,
+  runKey,
+  keccakText,
+  sha256ToBytes32,
+  verdictCode,
+  OnchainError,
+  type OnchainOptions,
+  type OnchainCertificate,
+  type OnchainBounty,
+  type BountyStatus,
+} from "./onchain";
 export { jsonSchemas } from "./json-schema";
 export * from "./schema";

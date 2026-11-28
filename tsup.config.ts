@@ -12,7 +12,7 @@ export default defineConfig([
     target: "es2022",
     outDir: "dist",
     platform: "neutral",
-    external: ["zod", "yaml"],
+    external: ["zod", "yaml", "@noble/hashes"],
   },
   {
     // Node: everything in core plus the file system layer and the CLI.

@@ -1,5 +1,6 @@
 import { compare, CompareError } from "./compare";
 import { manifestHash, parseManifest } from "./manifest";
+import { OnchainError, readCertificate, runKey, paperKey, sha256ToBytes32, type OnchainOptions } from "./onchain";
 import { RULES_VERSION, CertificateSchema, normalizeStepLabel, type Bundle, type Certificate, type NodeResults } from "./schema";
 
 export type CheckStatus = "pass" | "fail" | "skipped" | "planned";
@@ -24,6 +25,12 @@ export interface VerifyCertificateOptions {
   manifest?: string | unknown;
   /** The evidence bundle, e.g. from `hashBundle` or `hashFiles`. Enables bundle-root, attestation-file and step-outputs. */
   bundle?: Bundle;
+  /**
+   * Read the certificate's record from the HuygenaCertificates contract on
+   * Robinhood Chain and compare run id, paper, hashes, nodes and verdicts.
+   * Needs network access. `true` uses the defaults; pass options to set the RPC.
+   */
+  onchain?: boolean | OnchainOptions;
 }
 
 /**
@@ -32,8 +39,10 @@ export interface VerifyCertificateOptions {
  * verdict follows from the re-run values and the manifest's tolerances, and
  * that the attestation report and step outputs are in the bundle.
  *
- * Attestation signature verification (NVIDIA, Intel TDX) and the on-chain
- * lookup are not implemented: they are reported as `planned`, never as passes.
+ * With `onchain`, it also reads the record from the HuygenaCertificates
+ * contract and compares it field by field. Attestation signature verification
+ * (NVIDIA, Intel TDX) is not implemented: it is reported as `planned`, never
+ * as a pass.
  */
 export async function verifyCertificate(cert: unknown, options: VerifyCertificateOptions = {}): Promise<CertificateReport> {
   const checks: CertificateCheck[] = [];
@@ -122,8 +131,41 @@ export async function verifyCertificate(cert: unknown, options: VerifyCertificat
     "planned",
     "not implemented in this version: checking the report against NVIDIA remote attestation and Intel TDX quote verification",
   );
-  add("onchain-record", "planned", "not implemented: Huygena contracts are not deployed yet, so there is no record to read");
+  if (!options.onchain) add("onchain-record", "skipped", "not requested; pass onchain (CLI: --onchain) to read the record from Robinhood Chain");
+  else await onchainCheck(c, options.onchain === true ? {} : options.onchain, add);
   return finish(c, checks);
+}
+
+async function onchainCheck(c: Certificate, o: OnchainOptions, add: (id: string, s: CheckStatus, d: string) => void): Promise<void> {
+  let rec;
+  try {
+    rec = await readCertificate(c.run, o);
+  } catch (err) {
+    add("onchain-record", "fail", err instanceof OnchainError ? err.message : String(err));
+    return;
+  }
+  if (!rec) {
+    add("onchain-record", "fail", `no certificate with run id ${runKey(c.run)} in the registry`);
+    return;
+  }
+  const problems: string[] = [];
+  if (rec.paperId !== paperKey(c.paper)) problems.push(`paper key is ${rec.paperId} on chain, ${paperKey(c.paper)} for ${c.paper}`);
+  if (rec.manifestHash !== sha256ToBytes32(c.manifest)) problems.push(`manifest hash is ${rec.manifestHash} on chain`);
+  if (rec.bundleHash !== sha256ToBytes32(c.bundle)) problems.push(`bundle root is ${rec.bundleHash} on chain`);
+  if (c.attestation.hash && rec.runAttestation !== sha256ToBytes32(c.attestation.hash)) problems.push(`run attestation hash is ${rec.runAttestation} on chain`);
+  const node = (n: string | null, onchain: string, role: string) => {
+    if (n && /^0x[0-9a-fA-F]{40}$/.test(n) && n.toLowerCase() !== onchain.toLowerCase()) problems.push(`${role} is ${onchain} on chain, ${n} on the certificate`);
+  };
+  node(c.nodes.primary, rec.runner, "runner");
+  node(c.nodes.confirming, rec.confirmer, "confirmer");
+  const verdicts = c.claims.map((cl) => cl.verdict ?? null);
+  if (verdicts.length !== rec.verdicts.length) problems.push(`${rec.verdicts.length} verdicts on chain, ${verdicts.length} claims on the certificate`);
+  else verdicts.forEach((v, i) => v !== rec.verdicts[i] && problems.push(`claim ${c.claims[i]!.id} is ${rec.verdicts[i]} on chain, ${v ?? "mismatch"} on the certificate`));
+  add(
+    "onchain-record",
+    problems.length ? "fail" : "pass",
+    problems.length ? problems.join("; ") : `run ${rec.runId} published ${rec.publishedAt}: paper, hashes, nodes and ${rec.verdicts.length} verdicts match`,
+  );
 }
 
 function verdictCheck(c: Certificate, m: NonNullable<ReturnType<typeof parseManifest>["manifest"]>, add: (id: string, s: CheckStatus, d: string) => void): void {

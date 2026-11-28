@@ -23,22 +23,21 @@ describe("verifyCertificate", () => {
       "attestation-file": "pass",
       "step-outputs": "pass",
       "attestation-signature": "planned",
-      "onchain-record": "planned",
+      "onchain-record": "skipped",
     });
-    expect(r.counts).toEqual({ pass: 8, fail: 0, skipped: 0, planned: 2 });
+    expect(r.counts).toEqual({ pass: 8, fail: 0, skipped: 1, planned: 1 });
   });
 
-  it("never reports attestation signatures or the chain as passed", async () => {
+  it("never reports attestation signatures or the chain as passed without checking", async () => {
     const r = await verifyCertificate(cert(), { manifest, bundleDir });
-    for (const id of ["attestation-signature", "onchain-record"]) {
-      expect(r.checks.find((c) => c.id === id)?.status).toBe("planned");
-    }
+    expect(r.checks.find((c) => c.id === "attestation-signature")?.status).toBe("planned");
+    expect(r.checks.find((c) => c.id === "onchain-record")?.status).toBe("skipped");
   });
 
   it("skips what it cannot check without the manifest and the bundle", async () => {
     const r = await verifyCertificate(cert());
     expect(r.ok).toBe(true);
-    expect(r.counts.skipped).toBe(6);
+    expect(r.counts.skipped).toBe(7);
   });
 
   it("catches an edited manifest", async () => {

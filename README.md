@@ -205,7 +205,11 @@ const report = await verifyCertificate(cert, { manifest: manifestText, bundle })
 | `makeBundle`, `bundleRoot`, `bundleListing` | build a bundle from per-file hashes; compute its root and listing | both |
 | `diffBundle` | `(actual: Bundle, expected: Bundle \| string) => Promise<BundleDiff>` | both |
 | `parseBundle`, `serializeBundle` | read and write `bundle.json` | both |
-| `verifyCertificate` | core: `(cert: unknown, { manifest?, bundle? }) => Promise<CertificateReport>`; Node also takes `bundleDir`, `ignore` | both |
+| `verifyCertificate` | core: `(cert: unknown, { manifest?, bundle?, onchain? }) => Promise<CertificateReport>`; Node also takes `bundleDir`, `ignore` | both |
+| `readCertificate` | `(run: string, { rpcUrl?, fetch? }?) => Promise<OnchainCertificate \| null>`: the record in HuygenaCertificates | both |
+| `readBounty`, `listBounties` | `(id, opts?) => Promise<OnchainBounty \| null>`, `({ paper?, limit?, rpcUrl? }?) => Promise<{ count, bounties }>`: HuygenaEscrow | both |
+| `paperKey`, `runKey` | the bytes32 keys the contracts use for a paper id (`doi:…`) and a run id | both |
+| `ROBINHOOD_CHAIN` | chain id, public RPC and contract addresses | both |
 | `hashBundle` | `(dir: string, { ignore?, onSkip? }?) => Promise<Bundle>` | Node |
 | `verifyBundle` | `(dir: string, expected: Bundle \| string, { ignore? }?) => Promise<BundleDiff>` | Node |
 | `ManifestSchema`, `NodeResultsSchema`, `BundleSchema`, `CertificateSchema` | zod schemas, with TS types `Manifest`, `NodeResults`, `Bundle`, `Certificate`, … | both |
@@ -222,8 +226,10 @@ huygena-verify hash <dir> [-o bundle.json]              hash an evidence folder 
 huygena-verify bundle <dir> --expect <bundle.json|root> name every modified, added or missing file
 huygena-verify compare <manifest> <results.json> [<results-b.json>]
                                                         per-claim verdicts from one or two nodes
-huygena-verify cert <certificate.json> [--manifest f] [--bundle dir]
-                                                        re-check a certificate
+huygena-verify cert <certificate.json> [--manifest f] [--bundle dir] [--onchain]
+                                                        re-check a certificate (and its on-chain record)
+huygena-verify onchain <run-id>                         read a certificate from HuygenaCertificates
+huygena-verify bounty [<id>] [--paper doi:…]            read one bounty or list bounties from HuygenaEscrow
 huygena-verify init [file]                              write a manifest template
 ```
 
@@ -233,6 +239,9 @@ huygena-verify init [file]                              write a manifest templat
 | `-o, --out <file>` | `hash` | Write `bundle.json`. Inside the folder, it is ignored automatically. |
 | `--expect <x>` | `bundle` | A `bundle.json` path, or a root hash. With a root hash, files cannot be named. |
 | `--manifest <file>`, `--bundle <dir>` | `cert` | Enable the manifest and bundle checks. |
+| `--onchain` | `cert` | Also compare the certificate with its record on Robinhood Chain. Needs network. |
+| `--rpc <url>` | `cert --onchain`, `onchain`, `bounty` | JSON-RPC endpoint. Default `HUYGENA_RPC_URL`, else a public Robinhood Chain RPC. |
+| `--paper <id>` | `bounty` | Only bounties for this paper. |
 | `--ignore <glob>` | `hash`, `bundle`, `cert` | Extra ignore pattern, repeatable. `.git` is always ignored. |
 | `--partial-factor <n>` | `compare` | Default partial band as a multiple of the tolerance. Default 3 (draft). |
 | `--strict` | `manifest` | Warnings also fail. |
@@ -247,7 +256,7 @@ Output is plain text with `PASS`, `FAIL`, `WARN`, `INFO`, `SKIP` and `PLAN` tags
 |---|---|
 | `0` | Passed. |
 | `1` | A check failed: lint errors (or warnings with `--strict`), the bundle differs, a claim is not Replicated or the nodes disagree, a certificate check failed. |
-| `2` | Usage or input error: bad arguments, missing or unreadable file, invalid JSON or YAML, a manifest with errors given to `compare`. |
+| `2` | Usage or input error: bad arguments, missing or unreadable file, invalid JSON or YAML, a manifest with errors given to `compare`, an RPC that cannot be reached. |
 
 `compare` exits `1` unless every claim is Replicated. A Failed verdict is a valid result, not a tool error; the exit code is there so CI can tell the two apart.
 
@@ -297,13 +306,18 @@ The manifest hash is SHA-256 over the RFC 8785 canonical JSON of the parsed mani
 1. A funder posts a bounty on a paper. Huygena's agent writes the **run manifest**: container by digest, code by commit, data by hash, seeds, and each claim with its tolerance. `huygena-verify manifest` is the gate for that file.
 2. The manifest runs in a GPU TEE, and an independent node re-runs it. Each node's values are a **results** file. `compare` turns them into verdicts.
 3. Logs and outputs are stored by hash as an **evidence bundle**. `hash` and `bundle` compute and check its root.
-4. The **certificate** anchors the manifest hash, the bundle root, the attestation hash, the confirming node and the verdicts on-chain. `cert` re-checks all of it that can be checked offline.
+4. The **certificate** anchors the manifest hash, the bundle root, the attestation hash, the confirming node and the verdicts on-chain. `cert` re-checks all of it offline, and `cert --onchain` compares it with the record in the HuygenaCertificates contract.
 
 Website: [huygena.xyz](https://huygena.xyz). Docs: [docs.huygena.xyz](https://docs.huygena.xyz), in particular [Manifest](https://docs.huygena.xyz/manifest), [Verdicts](https://docs.huygena.xyz/verdicts) and [Verify a certificate](https://docs.huygena.xyz/guides/verify).
 
 ## Status
 
-Huygena is pre-launch. This is version 0.2.0 and the specs are draft v0.
+This is version 0.3.0 and the specs are draft v0. The contracts are live on Robinhood Chain (chain id 4663), source verified on Sourcify: `HuygenaCertificates` `0x04477B670F911C0eC0236634E7e58647D4662B53` and `HuygenaEscrow` `0xBfac5B4610489fAd1363D1813A9c610fa1559835`.
+
+**On-chain (needs network, read-only, no key):**
+
+- `cert --onchain`: the certificate's run id, paper, manifest hash, bundle root, attestation hash, nodes and every verdict compared with the contract record.
+- `onchain <run-id>` and `bounty [<id>]`: read certificates and bounties straight from the contracts over any JSON-RPC.
 
 **Works today, offline:**
 
@@ -316,7 +330,6 @@ Huygena is pre-launch. This is version 0.2.0 and the specs are draft v0.
 **Planned, not implemented:**
 
 - **Attestation signature verification.** Checking the NVIDIA and Intel TDX attestation report against the vendors' verification services. Today `cert` checks that the report file is the one the certificate names, not that its signature is valid. It reports `attestation-signature` as `planned`.
-- **On-chain lookup.** Reading a certificate's record from the Huygena contract. The contracts are not deployed. `onchain-record` is reported as `planned`.
 - Automated figure comparison, and final tolerance rules per claim type. Both are open items in the whitepaper.
 
 Planned checks are never counted as passes.

@@ -9,6 +9,7 @@ import { compare, CompareError, DEFAULT_PARTIAL_FACTOR, f, type CompareReport } 
 import { normalizeSha256 } from "./hash";
 import { lintManifest, manifestHash, parseDocument, type Finding, type LintReport } from "./manifest";
 import { MANIFEST_TEMPLATE } from "./template";
+import { OnchainError, ROBINHOOD_CHAIN, listBounties, readBounty, readCertificate, runKey, type OnchainOptions } from "./onchain";
 import { NodeResultsSchema, type Bundle, type Manifest, type NodeResults } from "./schema";
 
 /** Exit codes. Documented in README "Exit codes". */
@@ -27,6 +28,9 @@ interface Args {
   ignore: string[];
   partialFactor?: number;
   force: boolean;
+  onchain: boolean;
+  rpc?: string;
+  paper?: string;
   strict: boolean;
   color: boolean;
   help: boolean;
@@ -34,7 +38,7 @@ interface Args {
 }
 
 const HELP = `huygena-verify ${version}
-Check a scientific replication without trusting anyone. Offline.
+Check a scientific replication without trusting anyone. Offline, except the on-chain commands.
 
 Usage
   huygena-verify manifest <file>                      validate and lint a run manifest (YAML or JSON)
@@ -43,8 +47,11 @@ Usage
                                                       re-hash a folder and name every modified, added or missing file
   huygena-verify compare <manifest> <results.json> [<results-b.json>]
                                                       per-claim verdicts from re-run values (one or two nodes)
-  huygena-verify cert <certificate.json> [--manifest <file>] [--bundle <dir>]
-                                                      re-check a certificate: manifest hash, bundle root, verdicts
+  huygena-verify cert <certificate.json> [--manifest <file>] [--bundle <dir>] [--onchain]
+                                                      re-check a certificate: manifest hash, bundle root, verdicts,
+                                                      and with --onchain the record on Robinhood Chain
+  huygena-verify onchain <run-id>                     read a certificate from the HuygenaCertificates contract
+  huygena-verify bounty [<id>] [--paper <doi:…>]      read one bounty, or list bounties, from the HuygenaEscrow contract
   huygena-verify init [file]                          write a manifest template (default manifest.yaml)
 
 Options
@@ -55,6 +62,9 @@ Options
   --bundle <dir>         cert: evidence folder to recompute the bundle root from
   --ignore <glob>        hash, bundle, cert: extra ignore pattern, repeatable (.git is always ignored)
   --partial-factor <n>   compare: default partial band as a multiple of the tolerance (default ${DEFAULT_PARTIAL_FACTOR}, draft)
+  --onchain              cert: also compare the certificate with its on-chain record (needs network)
+  --rpc <url>            on-chain reads: JSON-RPC endpoint (default HUYGENA_RPC_URL, else a public Robinhood Chain RPC)
+  --paper <id>           bounty: only bounties for this paper (doi:…, arxiv:…, biorxiv:…)
   --strict               manifest: warnings also fail
   --force                init: overwrite an existing file
   --no-color             plain output (also NO_COLOR=1)
@@ -64,7 +74,7 @@ Options
 Exit codes
   0  passed
   1  a check failed: lint errors, bundle differs, a claim is not Replicated or the nodes disagree, a certificate check failed
-  2  usage or input error: bad arguments, unreadable file, invalid JSON/YAML
+  2  usage or input error: bad arguments, unreadable file, invalid JSON/YAML, RPC unreachable
 
 Spec: https://github.com/huygena/huygena-verify/blob/main/SPEC.md
 `;
@@ -76,6 +86,7 @@ function parseArgs(argv: string[]): Args {
     json: false,
     ignore: [],
     force: false,
+    onchain: false,
     strict: false,
     color: Boolean(process.stdout.isTTY) && !process.env.NO_COLOR,
     help: false,
@@ -117,6 +128,15 @@ function parseArgs(argv: string[]): Args {
         a.partialFactor = n;
         break;
       }
+      case "--onchain":
+        a.onchain = true;
+        break;
+      case "--rpc":
+        a.rpc = take();
+        break;
+      case "--paper":
+        a.paper = take();
+        break;
       case "--strict":
         a.strict = true;
         break;
@@ -436,7 +456,7 @@ async function cmdCert(a: Args): Promise<number> {
   if (a.bundle && !existsSync(a.bundle)) throw new UsageError(`${a.bundle} does not exist`);
   let report;
   try {
-    report = await verifyCertificate(cert, { manifest, bundleDir: a.bundle, ignore: a.ignore });
+    report = await verifyCertificate(cert, { manifest, bundleDir: a.bundle, ignore: a.ignore, onchain: a.onchain ? chainOpts(a) : false });
   } catch (err) {
     throw new UsageError((err as Error).message);
   }
@@ -457,10 +477,96 @@ async function cmdCert(a: Args): Promise<number> {
   say();
   const n = report.counts;
   const tail = `${n.pass} passed, ${n.fail} failed, ${n.skipped} skipped, ${n.planned} planned`;
-  if (report.ok) say(`${tag("PASS")} offline checks hold (${tail}). Planned checks are not done by this version`);
+  if (report.ok) say(`${tag("PASS")} ${a.onchain ? "checks" : "offline checks"} hold (${tail}). Planned checks are not done by this version`);
   else say(`${tag("FAIL")} ${tail}`);
-  if (n.skipped) say(dim("      Skipped checks need --manifest and --bundle."));
+  if (n.skipped) say(dim(`      Skipped checks need --manifest and --bundle${a.onchain ? "" : ", and --onchain for the chain record"}.`));
   return report.ok ? EXIT.ok : EXIT.failed;
+}
+
+const chainOpts = (a: Args): OnchainOptions => (a.rpc ? { rpcUrl: a.rpc } : {});
+
+async function chainRead<T>(f: () => Promise<T>): Promise<T> {
+  try {
+    return await f();
+  } catch (err) {
+    throw new UsageError(err instanceof OnchainError ? `on-chain read failed: ${err.message}` : (err as Error).message);
+  }
+}
+
+async function cmdOnchain(a: Args): Promise<number> {
+  const run = a.positional[0];
+  if (!run) throw new UsageError("usage: huygena-verify onchain <run-id>");
+  const rec = await chainRead(() => readCertificate(run, chainOpts(a)));
+  if (a.json) {
+    emitJson({ runId: runKey(run), contract: ROBINHOOD_CHAIN.certificates, chainId: ROBINHOOD_CHAIN.id, found: rec !== null, certificate: rec });
+    return rec ? EXIT.ok : EXIT.failed;
+  }
+  kv("contract", `HuygenaCertificates ${ROBINHOOD_CHAIN.certificates} (${ROBINHOOD_CHAIN.name})`);
+  kv("run", runKey(run));
+  say();
+  if (!rec) {
+    say(`${tag("FAIL")} no certificate with this run id in the registry`);
+    return EXIT.failed;
+  }
+  table([
+    ["published", rec.publishedAt],
+    ["paper", rec.paperId],
+    ["bounty", rec.bountyId === "0" ? "none" : `#${rec.bountyId}`],
+    ["manifest", rec.manifestHash],
+    ["bundle", rec.bundleHash],
+    ["runner", rec.runner],
+    ["confirmer", rec.confirmer],
+    ["verdicts", rec.verdicts.map((v, i) => `${i + 1}. ${v}`).join(", ")],
+    ["evidence", rec.uri],
+  ]);
+  say();
+  say(`${tag("PASS")} found. Check the files against it: huygena-verify cert <certificate.json> --manifest <file> --bundle <dir> --onchain`);
+  return EXIT.ok;
+}
+
+async function cmdBounty(a: Args): Promise<number> {
+  const id = a.positional[0];
+  if (id !== undefined) {
+    if (!/^\d+$/.test(id)) throw new UsageError("a bounty id is a whole number, e.g. huygena-verify bounty 1");
+    const b = await chainRead(() => readBounty(id, chainOpts(a)));
+    if (a.json) {
+      emitJson({ contract: ROBINHOOD_CHAIN.escrow, chainId: ROBINHOOD_CHAIN.id, found: b !== null, bounty: b });
+      return b ? EXIT.ok : EXIT.failed;
+    }
+    kv("contract", `HuygenaEscrow ${ROBINHOOD_CHAIN.escrow} (${ROBINHOOD_CHAIN.name})`);
+    say();
+    if (!b) {
+      say(`${tag("FAIL")} bounty #${id} does not exist`);
+      return EXIT.failed;
+    }
+    table([
+      ["bounty", `#${b.id}`],
+      ["status", b.status],
+      ["escrowed", `${b.total} USDG`],
+      ["deadline", b.deadline],
+      ["paper", b.paperId],
+      ["creator", b.creator],
+      ["fee", `${b.feeBps / 100}% (fixed when created)`],
+      ["confirmer", `${b.confirmerShareBps / 100}% of the payout`],
+      ["certificate", b.runId ?? "none yet"],
+      ["details", b.uri],
+    ]);
+    return EXIT.ok;
+  }
+  const list = await chainRead(() => listBounties({ ...chainOpts(a), paper: a.paper }));
+  if (a.json) {
+    emitJson({ contract: ROBINHOOD_CHAIN.escrow, chainId: ROBINHOOD_CHAIN.id, ...list });
+    return EXIT.ok;
+  }
+  kv("contract", `HuygenaEscrow ${ROBINHOOD_CHAIN.escrow} (${ROBINHOOD_CHAIN.name})`);
+  kv("bounties", `${list.count} created${a.paper ? `, ${list.bounties.length} for ${a.paper}` : ""}`);
+  say();
+  if (!list.bounties.length) {
+    say(dim(a.paper ? "  No bounty for this paper yet." : "  No bounties yet."));
+    return EXIT.ok;
+  }
+  table([["id", "status", "USDG", "deadline", "paper"], ...list.bounties.map((b) => [`#${b.id}`, b.status, b.total, b.deadline.slice(0, 10), b.paperId])]);
+  return EXIT.ok;
 }
 
 async function cmdInit(a: Args): Promise<number> {
@@ -501,6 +607,8 @@ export async function main(argv: string[]): Promise<number> {
     bundle: cmdBundle,
     compare: cmdCompare,
     cert: cmdCert,
+    onchain: cmdOnchain,
+    bounty: cmdBounty,
     init: cmdInit,
   };
   const run = commands[a.cmd];
