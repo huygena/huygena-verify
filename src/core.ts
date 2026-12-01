@@ -69,3 +69,4 @@ export {
 } from "./onchain";
 export { jsonSchemas } from "./json-schema";
 export * from "./schema";
+export { rerunKit, shellQuote, type RerunKit, type KitFile, type KitOptions } from "./kit";

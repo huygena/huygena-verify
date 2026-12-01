@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { version } from "../package.json";
 import { hashBundle, verifyBundle } from "./bundle-node";
@@ -9,6 +9,7 @@ import { compare, CompareError, DEFAULT_PARTIAL_FACTOR, f, type CompareReport } 
 import { normalizeSha256 } from "./hash";
 import { lintManifest, manifestHash, parseDocument, type Finding, type LintReport } from "./manifest";
 import { MANIFEST_TEMPLATE } from "./template";
+import { rerunKit } from "./kit";
 import { OnchainError, ROBINHOOD_CHAIN, listBounties, readBounty, readCertificate, runKey, type OnchainOptions } from "./onchain";
 import { NodeResultsSchema, type Bundle, type Manifest, type NodeResults } from "./schema";
 
@@ -53,10 +54,12 @@ Usage
   huygena-verify onchain <run-id>                     read a certificate from the HuygenaCertificates contract
   huygena-verify bounty [<id>] [--paper <doi:…>]      read one bounty, or list bounties, from the HuygenaEscrow contract
   huygena-verify init [file]                          write a manifest template (default manifest.yaml)
+  huygena-verify kit <manifest> [-o rerun-kit]        write a re-run kit: a script that fetches the pinned code,
+                                                      container and data, runs the pipeline and compares the values
 
 Options
   --json                 machine-readable output on stdout
-  -o, --out <file>       hash: write bundle.json here
+  -o, --out <file>       hash: write bundle.json here; kit: output folder (default rerun-kit)
   --expect <x>           bundle: expected bundle.json path or a sha256 root
   --manifest <file>      cert: manifest to recompute the hash and the verdicts from
   --bundle <dir>         cert: evidence folder to recompute the bundle root from
@@ -66,7 +69,7 @@ Options
   --rpc <url>            on-chain reads: JSON-RPC endpoint (default HUYGENA_RPC_URL, else a public Robinhood Chain RPC)
   --paper <id>           bounty: only bounties for this paper (doi:…, arxiv:…, biorxiv:…)
   --strict               manifest: warnings also fail
-  --force                init: overwrite an existing file
+  --force                init, kit: overwrite existing files
   --no-color             plain output (also NO_COLOR=1)
   -h, --help             this help
   -v, --version          print the version
@@ -582,6 +585,45 @@ async function cmdInit(a: Args): Promise<number> {
   return EXIT.ok;
 }
 
+async function cmdKit(a: Args): Promise<number> {
+  const file = a.positional[0];
+  if (!file) throw new UsageError("usage: huygena-verify kit <manifest> [-o rerun-kit]");
+  const dir = a.out ?? "rerun-kit";
+  const text = await readText(file);
+  const kit = await rerunKit(text, { manifestName: file.endsWith(".json") ? "manifest.json" : "manifest.yaml", verifyRef: `github:huygena/huygena-verify#v${version}` });
+  if (!kit.ok) {
+    if (a.json) {
+      emitJson({ ok: false, file, hash: kit.manifestHash, findings: kit.findings });
+      return EXIT.failed;
+    }
+    kv("manifest", show(file));
+    if (kit.manifestHash) kv("hash", kit.manifestHash);
+    printFindings(kit.findings.filter((x) => x.severity === "error"));
+    say();
+    say(`${tag("FAIL")} no kit: fix the lint errors first. A kit from an unpinned manifest would not re-run the same thing`);
+    return EXIT.failed;
+  }
+  const clash = kit.files.filter((k) => existsSync(resolve(dir, k.path)));
+  if (clash.length && !a.force) throw new UsageError(`${dir}/${clash[0]!.path} exists; pass --force to overwrite`);
+  await mkdir(dir, { recursive: true });
+  for (const k of kit.files) {
+    const p = resolve(dir, k.path);
+    await writeFile(p, k.content);
+    if (k.executable) await chmod(p, 0o755);
+  }
+  if (a.json) {
+    emitJson({ ok: true, file, hash: kit.manifestHash, dir, files: kit.files.map((k) => k.path) });
+    return EXIT.ok;
+  }
+  kv("manifest", show(file));
+  kv("hash", kit.manifestHash!);
+  kv("kit", show(dir));
+  for (const k of kit.files) say(`  ${k.path}`);
+  say();
+  say(`${tag("PASS")} kit written. Run it: ${show(dir)}/rerun.sh`);
+  return EXIT.ok;
+}
+
 /** Run the CLI with `argv` (without node and script). Writes to stdout/stderr and resolves to the exit code. */
 export async function main(argv: string[]): Promise<number> {
   out.length = 0;
@@ -610,6 +652,7 @@ export async function main(argv: string[]): Promise<number> {
     onchain: cmdOnchain,
     bounty: cmdBounty,
     init: cmdInit,
+    kit: cmdKit,
   };
   const run = commands[a.cmd];
   if (!run) {

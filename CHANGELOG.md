@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.4.0 · 2026-12-01
+
+Re-run kits (whitepaper utility 16). Specs stay draft v0.
+
+- New: `huygena-verify kit <manifest> [-o dir]` writes `rerun.sh`, the manifest (byte for byte, so its hash holds), `results.template.json` and a README. The script fetches the code at the pinned commit, pulls the container by digest, checks each dataset's SHA-256 (downloading it when the manifest gives a `url`), runs `env.command` with the seeds and compares the values with the paper. It stops at the first mismatch.
+- New library export in both entry points: `rerunKit(manifestText)`. No file system, so a browser can offer the same kit as a download.
+- A manifest with lint errors gets no kit. Every manifest value is single-quoted in the generated script.
+- README: the certificate demo shows the current `onchain-record` output (`SKIP` unless `--onchain`).
+
 ## v0.3.0 · 2026-11-28
 
 Reads the live Huygena contracts on Robinhood Chain. Specs stay draft v0; files written by 0.1.0 and 0.2.0 still verify.

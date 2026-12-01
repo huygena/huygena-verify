@@ -137,12 +137,31 @@ nodes     node-a + node-b
   PASS   attestation-file       attestation/report.json hashes to the attestation hash
   PASS   step-outputs           4 outputs of 2 steps are in the bundle (2 replicated)
   PLAN   attestation-signature  not implemented in this version: checking the report against NVIDIA remote attestation and Intel TDX quote verification
-  PLAN   onchain-record         not implemented: Huygena contracts are not deployed yet, so there is no record to read
+  SKIP   onchain-record         not requested; pass onchain (CLI: --onchain) to read the record from Robinhood Chain
 
-PASS  offline checks hold (8 passed, 0 failed, 0 skipped, 2 planned). Planned checks are not done by this version
+PASS  offline checks hold (8 passed, 0 failed, 1 skipped, 1 planned). Planned checks are not done by this version
 ```
 
 Change one verdict in `certificate.json` and `verdicts` fails. Change one tolerance in the manifest and `manifest-hash` fails. The example attestation report is a placeholder file, and the certificate says so (`"format": "placeholder"`).
+
+**5. Re-run it yourself.**
+
+```console
+$ huygena-verify kit examples/manifest.yaml
+manifest  examples/manifest.yaml
+hash      sha256:3183bd7cd87ba9fcafeed9723ab55255e3d07bcf4b76be55c1759c72d911fbce
+kit       rerun-kit
+  rerun.sh
+  manifest.yaml
+  results.template.json
+  README.md
+
+PASS  kit written. Run it: rerun-kit/rerun.sh
+```
+
+`rerun.sh` fetches the code at the pinned commit, pulls the container by digest, checks every dataset's SHA-256, runs `env.command` with the seeds, and compares the values with the paper. It stops at the first thing that does not match. The container gets `HUYGENA_RESULTS`, `HUYGENA_MANIFEST` and `HUYGENA_SEEDS`; a pipeline that writes `results.v0` to `HUYGENA_RESULTS` is compared at once, otherwise fill in `results.template.json`. A manifest with lint errors gets no kit: a kit from a container pinned by tag would not re-run the same thing. Every value from the manifest is single-quoted in the script, so a hostile manifest cannot inject a command.
+
+The example repository and image above are illustrative and do not exist, so this kit stops at step 1. A local run of a real kit is not attested by GPU hardware and is not a Huygena certificate: it is your own check of the same pipeline.
 
 ## Install
 
@@ -199,6 +218,7 @@ const report = await verifyCertificate(cert, { manifest: manifestText, bundle })
 | `parseManifest` | `(input: string \| unknown) => ParsedManifest` | both |
 | `lintManifest` | `(input: string \| unknown \| ParsedManifest) => LintReport` | both |
 | `manifestHash` | `(input: string \| unknown) => Promise<string>` | both |
+| `rerunKit` | `(manifestText: string, { manifestName?, verifyRef? }?) => Promise<RerunKit>`: the files of a re-run kit, or the lint findings that block it | both |
 | `canonicalJson` | `(value: unknown) => string` (RFC 8785) | both |
 | `compare` | `(manifest: Manifest, results: NodeResults \| NodeResults[], options?: { partialFactor?: number }) => CompareReport` | both |
 | `hashFiles` | `(entries: { path: string; data: Uint8Array \| string }[], ignore?: string[]) => Promise<Bundle>` | both |
@@ -231,12 +251,13 @@ huygena-verify cert <certificate.json> [--manifest f] [--bundle dir] [--onchain]
 huygena-verify onchain <run-id>                         read a certificate from HuygenaCertificates
 huygena-verify bounty [<id>] [--paper doi:…]            read one bounty or list bounties from HuygenaEscrow
 huygena-verify init [file]                              write a manifest template
+huygena-verify kit <manifest> [-o rerun-kit]            write a re-run kit: pinned code, container and data, run, compare
 ```
 
 | Option | Applies to | |
 |---|---|---|
 | `--json` | all | Machine-readable report on stdout. |
-| `-o, --out <file>` | `hash` | Write `bundle.json`. Inside the folder, it is ignored automatically. |
+| `-o, --out <file>` | `hash`, `kit` | `hash`: write `bundle.json` (inside the folder, it is ignored automatically). `kit`: output folder, default `rerun-kit`. |
 | `--expect <x>` | `bundle` | A `bundle.json` path, or a root hash. With a root hash, files cannot be named. |
 | `--manifest <file>`, `--bundle <dir>` | `cert` | Enable the manifest and bundle checks. |
 | `--onchain` | `cert` | Also compare the certificate with its record on Robinhood Chain. Needs network. |
@@ -245,7 +266,7 @@ huygena-verify init [file]                              write a manifest templat
 | `--ignore <glob>` | `hash`, `bundle`, `cert` | Extra ignore pattern, repeatable. `.git` is always ignored. |
 | `--partial-factor <n>` | `compare` | Default partial band as a multiple of the tolerance. Default 3 (draft). |
 | `--strict` | `manifest` | Warnings also fail. |
-| `--force` | `init` | Overwrite. |
+| `--force` | `init`, `kit` | Overwrite existing files. |
 | `--no-color` | all | Plain output. `NO_COLOR=1` works too. Color is only used on a terminal. |
 
 Output is plain text with `PASS`, `FAIL`, `WARN`, `INFO`, `SKIP` and `PLAN` tags, readable without color.
@@ -312,7 +333,7 @@ Website: [huygena.xyz](https://huygena.xyz). Docs: [docs.huygena.xyz](https://do
 
 ## Status
 
-This is version 0.3.0 and the specs are draft v0. The contracts are live on Robinhood Chain (chain id 4663), source verified on Sourcify: `HuygenaCertificates` `0x04477B670F911C0eC0236634E7e58647D4662B53` and `HuygenaEscrow` `0xBfac5B4610489fAd1363D1813A9c610fa1559835`.
+This is version 0.4.0 and the specs are draft v0. The contracts are live on Robinhood Chain (chain id 4663), source verified on Sourcify: `HuygenaCertificates` `0x04477B670F911C0eC0236634E7e58647D4662B53` and `HuygenaEscrow` `0xBfac5B4610489fAd1363D1813A9c610fa1559835`.
 
 **On-chain (needs network, read-only, no key):**
 
@@ -325,6 +346,7 @@ This is version 0.3.0 and the specs are draft v0. The contracts are live on Robi
 - Evidence bundle hashing, verification and tamper reports, matching `sha256sum`.
 - Per-claim verdicts from one or two nodes, with mismatch detection.
 - Certificate checks: manifest hash, bundle root, verdict recomputation, attestation report hash, step outputs, confirming node.
+- Re-run kits: a script that reproduces a replication from its manifest on your own machine.
 - The core runs in browsers and edge runtimes.
 
 **Planned, not implemented:**
